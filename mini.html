@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Network Traffic Visualization</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    #map { height: 600px; width: 100%; }
+    body { margin: 0; padding: 0; }
+    #error { color: red; padding: 10px; display: none; }
+  </style>
+</head>
+<body>
+  <div id="error"></div>
+  <div id="map"></div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/papaparse@5.4.1/papaparse.min.js"></script>
+  <script>
+    // Initialize the map
+    var map = L.map('map').setView([0, 90], 3);
+
+    // Add OpenStreetMap tiles
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      maxZoom: 19
+    }).addTo(map);
+
+    // Animation duration (5 seconds)
+    const animationDuration = 5000;
+    const batchSize = 100; // Process 100 records per frame for performance
+
+    // Function to calculate Bezier curve points
+    function getBezierPoints(src_lat, src_lon, dst_lat, dst_lon, offset) {
+      const controlLat = (src_lat + dst_lat) / 2 + offset * 0.5;
+      const controlLon = (src_lon + dst_lon) / 2;
+      const points = [];
+      for (let t = 0; t <= 1; t += 0.1) {
+        const mt = 1 - t;
+        const lat = mt * mt * src_lat + 2 * mt * t * controlLat + t * t * dst_lat;
+        const lon = mt * mt * src_lon + 2 * mt * t * controlLon + t * t * dst_lon;
+        points.push([lat, lon]);
+      }
+      return points;
+    }
+
+    // Function to add curved line with animation
+    function addCurvedLine(record, index, minTime, totalSpan) {
+      const src_lat = parseFloat(record.src_lat);
+      const src_lon = parseFloat(record.src_lon);
+      const dst_lat = parseFloat(record.dst_lat);
+      const dst_lon = parseFloat(record.dst_lon);
+
+      // Add small random jitter to avoid exact overlap
+      const jitter = 0.01;
+      const src_lat_j = src_lat + (Math.random() * 2 * jitter - jitter);
+      const src_lon_j = src_lon + (Math.random() * 2 * jitter - jitter);
+      const dst_lat_j = dst_lat + (Math.random() * 2 * jitter - jitter);
+      const dst_lon_j = dst_lon + (Math.random() * 2 * jitter - jitter);
+
+      // Calculate curve offset (alternate direction)
+      const offset = (index % 2 === 0 ? 1 : -1) * 20;
+
+      // Calculate time offset in ms
+      const timeOffsetMs = new Date(record.Stime).getTime() - minTime;
+
+      // Get Bezier points for curve
+      const curvePoints = getBezierPoints(src_lat_j, src_lon_j, dst_lat_j, dst_lon_j, offset);
+
+      setTimeout(() => {
+        const polyline = L.polyline(curvePoints, {
+          color: 'yellow',
+          weight: 1,
+          opacity: 0.8
+        }).addTo(map);
+
+        // Add popup with details
+        polyline.bindPopup(
+          `<b>Record: ${index + 1}</b><br>` +
+          `Protocol: ${record.proto.toUpperCase()}<br>` +
+          `Sent Bytes: ${record.sbytes}<br>` +
+          `Received Bytes: ${record.dbytes}<br>` +
+          `Start Time: ${record.Stime}`
+        );
+      }, (timeOffsetMs / totalSpan) * animationDuration);
+    }
+
+    // Load and parse CSV
+    fetch('attacks.csv')
+      .then(response => {
+        if (!response.ok) throw new Error('Failed to load attacks.csv');
+        return response.text();
+      })
+      .then(csvText => {
+        Papa.parse(csvText, {
+          header: true,
+          skipEmptyLines: true,
+          complete: function(results) {
+            const data = results.data;
+            if (data.length === 0) {
+              document.getElementById('error').innerText = 'No data found in attacks.csv';
+              document.getElementById('error').style.display = 'block';
+              return;
+            }
+
+            // Filter valid records and sort by Stime
+            const validData = data
+              .filter(row => row.src_lat && row.src_lon && row.dst_lat && row.dst_lon && row.Stime && !isNaN(new Date(row.Stime).getTime()))
+              .sort((a, b) => new Date(a.Stime).getTime() - new Date(b.Stime).getTime());
+
+            if (validData.length === 0) {
+              document.getElementById('error').innerText = 'No valid records with required fields in CSV';
+              document.getElementById('error').style.display = 'block';
+              return;
+            }
+
+            // Calculate minTime and maxTime in ms
+            const times = validData.map(row => new Date(row.Stime).getTime());
+            const minTime = Math.min(...times);
+            const maxTime = Math.max(...times);
+            const totalSpan = maxTime - minTime || 1; // Avoid divide by zero
+
+            // Batch processing for performance
+            let batchIndex = 0;
+            function processBatch() {
+              const start = batchIndex * batchSize;
+              const end = Math.min(start + batchSize, validData.length);
+              for (let i = start; i < end; i++) {
+                addCurvedLine(validData[i], i, minTime, totalSpan);
+              }
+              batchIndex++;
+              if (end < validData.length) {
+                requestAnimationFrame(processBatch);
+              }
+            }
+            requestAnimationFrame(processBatch);
+          },
+          error: function(error) {
+            document.getElementById('error').innerText = 'Error parsing CSV: ' + error.message;
+            document.getElementById('error').style.display = 'block';
+          }
+        });
+      })
+      .catch(error => {
+        document.getElementById('error').innerText = 'Error loading CSV: ' + error.message;
+        document.getElementById('error').style.display = 'block';
+      });
+  </script>
+</body>
+</html>

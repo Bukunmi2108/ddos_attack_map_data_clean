@@ -1,0 +1,5 @@
+/venv
+csv/NUSW-NB15_features.csv
+csv/UNSW-NB15_1.csv
+csv/clean_csv.csv
+attacks.csv
